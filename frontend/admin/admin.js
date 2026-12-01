@@ -310,7 +310,7 @@ document.querySelectorAll('.sidebar-link').forEach((link) => {
 
 const TITLES = {
     overview: 'Overview', about: 'About', skills: 'Skills', projects: 'Projects',
-    experience: 'Experience', stats: 'Stats', contact: 'Contact'
+    experience: 'Experience', stats: 'Stats', resume: 'Resume', contact: 'Contact'
 };
 
 let listFilter = '';
@@ -324,7 +324,7 @@ function switchSection(section) {
     window.scrollTo({ top: 0 });
     ({
         overview: renderOverview, about: renderAbout, skills: renderSkills, projects: renderProjects,
-        experience: renderExperience, stats: renderStats, contact: renderContact
+        experience: renderExperience, stats: renderStats, resume: renderResume, contact: renderContact
     }[section] || renderOverview)(content);
 }
 
@@ -352,6 +352,69 @@ function onFilter(v) {
 const matches = (...fields) => !listFilter || fields.join(' ').toLowerCase().includes(listFilter);
 const emptyState = (msg, addFn, addLabel) => `<div class="empty-state">${esc(msg)}${addFn ? `<br><button class="btn btn-primary btn-sm" onclick="${addFn}()">${ICON.plus} ${esc(addLabel)}</button>` : ''}</div>`;
 
+
+// ══════════════════════════════════════════════════════
+// RESUME  (upload / replace / delete the PDF shown on the portfolio)
+// ══════════════════════════════════════════════════════
+const MAX_RESUME_MB = 8;
+const fmtSize = (b) => b >= 1048576 ? (b / 1048576).toFixed(2) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
+
+async function renderResume(el) {
+    el.innerHTML = '<div class="card"><p class="hint">Loading…</p></div>';
+    let info = { exists: false };
+    try { info = await api('/resume/info'); } catch (e) { showToast(e.message, true); }
+    const base = (window.PORTFOLIO_API_BASE || window.location.origin);
+    const url = `${base}/api/resume?v=${encodeURIComponent(info.updatedAt || '')}`;
+    el.innerHTML = `
+        <div class="card">
+            <h3 class="card-title">Current resume</h3>
+            ${info.exists ? `
+                <div class="kv"><span>File</span><span>${esc(info.filename)}</span></div>
+                <div class="kv"><span>Size</span><span>${esc(fmtSize(info.size))}</span></div>
+                <div class="kv"><span>Last updated</span><span>${esc(new Date(info.updatedAt).toLocaleString())}</span></div>
+                <div class="quick" style="margin-top:14px">
+                    <a class="btn btn-ghost btn-sm" href="${esc(url)}" target="_blank" rel="noopener">Preview</a>
+                    <button class="btn btn-danger btn-sm" onclick="deleteResume()">${ICON.trash} Remove</button>
+                </div>`
+            : `<p class="hint">No resume uploaded from the dashboard yet — the site is using the default file at <code>assets/resume.pdf</code>.</p>`}
+        </div>
+        <div class="card" style="margin-top:16px">
+            <h3 class="card-title">${info.exists ? 'Replace resume' : 'Upload resume'}</h3>
+            <p class="hint" style="margin-bottom:12px">PDF only, up to ${MAX_RESUME_MB} MB. It goes live on the “My Resume” button right away.</p>
+            <input type="file" id="resumeFile" accept="application/pdf,.pdf" class="input">
+            <div class="quick" style="margin-top:14px">
+                <button class="btn btn-primary btn-sm" id="resumeUploadBtn" onclick="uploadResume(this)">${ICON.plus} ${info.exists ? 'Replace PDF' : 'Upload PDF'}</button>
+            </div>
+        </div>`;
+}
+
+function readFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result).split(',')[1] || '');
+        r.onerror = () => reject(new Error('Could not read that file'));
+        r.readAsDataURL(file);
+    });
+}
+
+async function uploadResume(btn) {
+    const file = $('resumeFile').files[0];
+    if (!file) return showToast('Choose a PDF first', true);
+    if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') return showToast('Only PDF files are allowed', true);
+    if (file.size > MAX_RESUME_MB * 1024 * 1024) return showToast(`PDF is too large (max ${MAX_RESUME_MB} MB)`, true);
+    const ok = await act(async () => {
+        const data = await readFileAsBase64(file);
+        await api('/admin/resume', { method: 'PUT', body: JSON.stringify({ filename: file.name, data }) });
+    }, 'Resume saved', btn);
+    if (ok) renderResume($('sectionContent'));
+}
+
+async function deleteResume() {
+    if (!(await askConfirm({ title: 'Remove resume?', message: 'The site will go back to the default assets/resume.pdf.', confirmLabel: 'Remove' }))) return;
+    await act(async () => { await api('/admin/resume', { method: 'DELETE' }); }, 'Resume removed');
+    renderResume($('sectionContent'));
+}
+
 // ══════════════════════════════════════════════════════
 // OVERVIEW
 // ══════════════════════════════════════════════════════
@@ -370,6 +433,7 @@ function renderOverview(el) {
                     <button class="btn btn-ghost btn-sm" onclick="openSkillModal()">${ICON.plus} Skill</button>
                     <button class="btn btn-ghost btn-sm" onclick="openExpModal()">${ICON.plus} Experience</button>
                     <button class="btn btn-ghost btn-sm" onclick="switchSection('about')">Edit About</button>
+                    <button class="btn btn-ghost btn-sm" onclick="switchSection('resume')">Update Resume</button>
                 </div>
                 <p class="hint" style="margin-top:12px">Changes save straight to your database and show on the portfolio right away.</p>
             </div>
