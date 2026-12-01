@@ -32,7 +32,7 @@ if (!MONGODB_URI || !MONGODB_URI.trim()) {
 }
 
 let mongoClient;
-let portfolioCol, adminsCol, configCol, messagesCol;
+let portfolioCol, adminsCol, configCol, messagesCol, resumeCol;
 
 async function connectDB() {
     mongoClient = new MongoClient(MONGODB_URI);
@@ -42,6 +42,7 @@ async function connectDB() {
     adminsCol = db.collection('admins');
     configCol = db.collection('config');
     messagesCol = db.collection('messages');
+    resumeCol = db.collection('resume');
     console.log('✅ Connected to MongoDB Atlas');
 }
 
@@ -637,6 +638,62 @@ app.get('/api/embed-check', async (req, res) => {
         console.error('embed-check error:', e);
         res.json({ embeddable: null, reason: 'error' });
     }
+});
+
+
+// ─── RESUME (PDF stored in MongoDB, so it survives redeploys) ──
+// Public:  GET /api/resume/info  → { exists, filename, size, updatedAt }
+//          GET /api/resume       → the PDF itself (inline; add ?download=1 to force download)
+// Admin:   PUT /api/admin/resume    body: { filename, data: <base64 PDF> }  (add or replace)
+//          DELETE /api/admin/resume → removes it (the site falls back to assets/resume.pdf)
+const MAX_RESUME_BYTES = 8 * 1024 * 1024; // 8 MB
+
+app.get('/api/resume/info', async (req, res) => {
+    try {
+        const doc = await resumeCol.findOne({ _id: 'current' }, { projection: { data: 0 } });
+        if (!doc) return res.json({ exists: false });
+        res.json({ exists: true, filename: doc.filename, size: doc.size, updatedAt: doc.updatedAt });
+    } catch (e) { console.error(e); res.status(500).json({ error: 'Failed to read resume info' }); }
+});
+
+app.get('/api/resume', async (req, res) => {
+    try {
+        const doc = await resumeCol.findOne({ _id: 'current' });
+        if (!doc || !doc.data) return res.status(404).json({ error: 'No resume uploaded yet' });
+        const buf = Buffer.isBuffer(doc.data) ? doc.data : Buffer.from(doc.data.buffer);
+        const safeName = String(doc.filename || 'resume.pdf').replace(/[^\w.\- ]/g, '_');
+        res.set({
+            'Content-Type': 'application/pdf',
+            'Content-Length': buf.length,
+            'Content-Disposition': `${req.query.download ? 'attachment' : 'inline'}; filename="${safeName}"`,
+            'Cache-Control': 'public, max-age=0, must-revalidate'
+        });
+        res.send(buf);
+    } catch (e) { console.error(e); res.status(500).json({ error: 'Failed to read resume' }); }
+});
+
+app.put('/api/admin/resume', authMiddleware, async (req, res) => {
+    try {
+        const { filename, data } = req.body || {};
+        if (typeof data !== 'string' || !data) return res.status(400).json({ error: 'No file received' });
+        const buf = Buffer.from(data.replace(/^data:application\/pdf;base64,/, ''), 'base64');
+        if (buf.length === 0) return res.status(400).json({ error: 'File is empty' });
+        if (buf.length > MAX_RESUME_BYTES) return res.status(413).json({ error: 'PDF is too large (max 8 MB)' });
+        if (buf.slice(0, 5).toString('latin1') !== '%PDF-') return res.status(400).json({ error: 'That file is not a valid PDF' });
+        const doc = {
+            filename: cleanLine(filename, 100) || 'resume.pdf',
+            size: buf.length,
+            data: buf,
+            updatedAt: new Date().toISOString()
+        };
+        await resumeCol.updateOne({ _id: 'current' }, { $set: doc }, { upsert: true });
+        res.json({ success: true, exists: true, filename: doc.filename, size: doc.size, updatedAt: doc.updatedAt });
+    } catch (e) { console.error(e); res.status(500).json({ error: 'Failed to save resume' }); }
+});
+
+app.delete('/api/admin/resume', authMiddleware, async (req, res) => {
+    try { await resumeCol.deleteOne({ _id: 'current' }); res.json({ success: true }); }
+    catch (e) { console.error(e); res.status(500).json({ error: 'Failed to delete resume' }); }
 });
 
 // ── RESET ──
